@@ -1,0 +1,133 @@
+import express from "express";
+import twilio from "twilio";
+
+const app = express();
+app.use(express.json());
+app.use(express.urlencoded({ extended: true }));
+
+const client = twilio(process.env.TWILIO_ACCOUNT_SID, process.env.TWILIO_AUTH_TOKEN);
+const FROM_NUMBER = process.env.TWILIO_PHONE_NUMBER;
+const BASE_URL = process.env.PUBLIC_URL; // t.d. https://utkall.vbf.fo
+
+// Goymsla til støðuna á útkallinum (kann eisini liggja í Firestore/dátugrunni)
+let activeCallout = {
+  id: null,
+  message: "",
+  language: "fo",
+  responses: {}
+};
+
+// 1. Set útkall í gongd
+app.post("/api/callout", async (req, res) => {
+  const { message, language, audioUrl, contacts } = req.body;
+  const calloutId = Date.now().toString();
+
+  activeCallout = {
+    id: calloutId,
+    message,
+    language,
+    responses: {}
+  };
+
+  for (const contact of contacts) {
+    activeCallout.responses[contact.phone] = {
+      name: contact.name,
+      phone: contact.phone,
+      status: "Ringir..."
+    };
+
+    try {
+      await client.calls.create({
+        url: `${BASE_URL}/twilio/voice?calloutId=${calloutId}&lang=${language}&audioUrl=${encodeURIComponent(audioUrl || "")}`,
+        statusCallback: `${BASE_URL}/twilio/status?calloutId=${calloutId}`,
+        statusCallbackEvent: ["completed", "no-answer", "busy", "failed"],
+        to: contact.phone,
+        from: FROM_NUMBER
+      });
+    } catch (err) {
+      activeCallout.responses[contact.phone].status = "Feilur í uppkalli";
+    }
+  }
+
+  res.json({ ok: true, calloutId });
+});
+
+// 2. Hvat hendir, tá ið telefonin verður tikin
+app.post("/twilio/voice", (req, res) => {
+  const { lang, audioUrl } = req.query;
+  const twiml = new twilio.twiml.VoiceResponse();
+
+  const gather = twiml.gather({
+    numDigits: 1,
+    action: `${BASE_URL}/twilio/gather?lang=${lang}`,
+    method: "POST",
+    timeout: 10
+  });
+
+  if (lang === "fo" && audioUrl) {
+    gather.play(audioUrl);
+  } else if (lang === "dk") {
+    gather.say({ language: "da-DK", voice: "Polly.Naja" }, activeCallout.message);
+    gather.say({ language: "da-DK", voice: "Polly.Naja" }, "Tryk 1 hvis du møder. Tryk 2 hvis du er forsinket. Tryk 3 hvis du ikke kan møde.");
+  } else {
+    gather.say({ language: "en-GB", voice: "Polly.Amy" }, activeCallout.message);
+    gather.say({ language: "en-GB", voice: "Polly.Amy" }, "Press 1 to respond. Press 2 if delayed. Press 3 if unavailable.");
+  }
+
+  // Um einki verður trýst, endurtak eina ferð
+  twiml.redirect(`${BASE_URL}/twilio/voice?lang=${lang}&audioUrl=${encodeURIComponent(audioUrl || "")}`);
+
+  res.type("text/xml");
+  res.send(twiml.toString());
+});
+
+// 3. Móttak trýst á 1, 2 ella 3
+app.post("/twilio/gather", (req, res) => {
+  const digit = req.body.Digits;
+  const toNumber = req.body.To;
+  const lang = req.query.lang;
+  const twiml = new twilio.twiml.VoiceResponse();
+
+  let statusText = "Ókent svar";
+  if (digit === "1") statusText = "1 - Møti";
+  if (digit === "2") statusText = "2 - Seinkaður";
+  if (digit === "3") statusText = "3 - Fái ikki møtt";
+
+  if (activeCallout.responses[toNumber]) {
+    activeCallout.responses[toNumber].status = statusText;
+  }
+
+  if (lang === "dk") {
+    twiml.say({ language: "da-DK", voice: "Polly.Naja" }, "Tak. Dit svar er registreret.");
+  } else if (lang === "en") {
+    twiml.say({ language: "en-GB", voice: "Polly.Amy" }, "Thank you. Your response has been recorded.");
+  } else {
+    // Á føroyskum ber til at spæla eina stutta fasta váttanarfílu
+    twiml.say({ language: "da-DK", voice: "Polly.Naja" }, "Takk. Títt svar er skrásett.");
+  }
+
+  twiml.hangup();
+  res.type("text/xml");
+  res.send(twiml.toString());
+});
+
+// 4. Støðudagføring um eingin svarar
+app.post("/twilio/status", (req, res) => {
+  const { To, CallStatus } = req.body;
+  const entry = activeCallout.responses[To];
+
+  if (entry && entry.status === "Ringir...") {
+    if (CallStatus === "no-answer") entry.status = "Einki svar";
+    if (CallStatus === "busy") entry.status = "Upptikið";
+    if (CallStatus === "failed") entry.status = "Miseydnaðist";
+    if (CallStatus === "completed") entry.status = "Lagt á uttan svar";
+  }
+  res.sendStatus(200);
+});
+
+// 5. Heinta støðu til veitsíðuna
+app.get("/api/status", (req, res) => {
+  res.json(activeCallout);
+});
+
+app.listen(3000, () => console.log("Útkalluskipan koyrir á port 3000"));
