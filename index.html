@@ -1,133 +1,978 @@
-import express from "express";
-import twilio from "twilio";
+<!DOCTYPE html>
+<html lang="fo">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="VBF Útkall" />
+  <title>Vága Bjargingarfelag – Útkalluskipan</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      background-color: #0f172a;
+      color: #f8fafc;
+      -webkit-tap-highlight-color: transparent;
+    }
+    .card {
+      background-color: #1e293b;
+      border: 1px solid #334155;
+      border-radius: 1rem;
+    }
+    .btn-primary {
+      background-color: #dc2626;
+      color: white;
+      transition: all 0.15s ease;
+    }
+    .btn-primary:hover:not(:disabled) {
+      background-color: #b91c1c;
+    }
+    .btn-primary:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+    .pill-active {
+      background-color: #dc2626;
+      color: #ffffff;
+      border-color: #dc2626;
+    }
+    .pill-inactive {
+      background-color: #0f172a;
+      color: #cbd5e1;
+      border-color: #334155;
+    }
+  </style>
+</head>
+<body class="min-h-screen pb-16">
 
-const app = express();
-app.use(express.json());
-app.use(express.urlencoded({ extended: true }));
+  <!-- PIN LOCK SCREEN -->
+  <div id="lockScreen" class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/95 p-4">
+    <div class="card w-full max-w-sm p-6 text-center shadow-2xl">
+      <div class="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-full bg-red-600/20 text-red-500 border border-red-500/30">
+        <svg xmlns="http://www.w3.org/2000/svg" class="h-7 w-7" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
+        </svg>
+      </div>
+      <h1 class="text-xl font-bold tracking-tight text-white">Vága Bjargingarfelag</h1>
+      <p class="mt-1 text-sm text-slate-400">Útkalluskipan – Tøppa PIN-kotu inn</p>
 
-const client = twilio(process.env.TWILIO_ACCOUNT_SID, process.env.TWILIO_AUTH_TOKEN);
-const FROM_NUMBER = process.env.TWILIO_PHONE_NUMBER;
-const BASE_URL = process.env.PUBLIC_URL; // t.d. https://utkall.vbf.fo
+      <input id="pinInput" type="password" inputmode="numeric" maxlength="8" placeholder="••••"
+        class="mt-5 w-full rounded-xl border border-slate-700 bg-slate-900 px-4 py-3 text-center text-2xl tracking-[0.5em] text-white focus:border-red-500 focus:outline-none"
+        onkeydown="if(event.key==='Enter') unlockApp()" />
 
-// Goymsla til støðuna á útkallinum (kann eisini liggja í Firestore/dátugrunni)
-let activeCallout = {
-  id: null,
-  message: "",
-  language: "fo",
-  responses: {}
-};
+      <p id="pinError" class="mt-2 hidden text-xs font-medium text-red-400">Skeiv PIN-kota. Royn aftur.</p>
 
-// 1. Set útkall í gongd
-app.post("/api/callout", async (req, res) => {
-  const { message, language, audioUrl, contacts } = req.body;
-  const calloutId = Date.now().toString();
+      <button onclick="unlockApp()" class="btn-primary mt-5 w-full rounded-xl py-3 font-semibold shadow-lg">
+        Lat skipan upp
+      </button>
+      <p class="mt-3 text-[11px] text-slate-500">Standard PIN-kota: 1120 (kann broytast undir Stillingar)</p>
+    </div>
+  </div>
 
-  activeCallout = {
-    id: calloutId,
-    message,
-    language,
-    responses: {}
-  };
+  <!-- MAIN APP -->
+  <div id="mainApp" class="hidden mx-auto max-w-5xl px-4 pt-5">
+    <!-- HEADER -->
+    <header class="mb-6 flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-4">
+      <div class="flex items-center gap-3">
+        <div class="flex h-11 w-11 items-center justify-center rounded-xl bg-red-600 font-extrabold text-white shadow-md">
+          VBF
+        </div>
+        <div>
+          <h1 class="text-lg font-bold leading-tight text-white">Vága Bjargingarfelag</h1>
+          <p class="text-xs text-slate-400">Útkalluskipan · Tala &amp; Afturmelding (1 / 2 / 3)</p>
+        </div>
+      </div>
 
-  for (const contact of contacts) {
-    activeCallout.responses[contact.phone] = {
-      name: contact.name,
-      phone: contact.phone,
-      status: "Ringir..."
+      <div class="flex items-center gap-2">
+        <button onclick="switchTab('callout')" id="tabBtnCallout" class="rounded-lg bg-slate-800 px-3 py-2 text-xs font-semibold text-white border border-slate-700">
+          Útkall
+        </button>
+        <button onclick="switchTab('members')" id="tabBtnMembers" class="rounded-lg bg-slate-900 px-3 py-2 text-xs font-semibold text-slate-400 border border-slate-800">
+          Manning (<span id="memberCountBadge">0</span>)
+        </button>
+        <button onclick="switchTab('history')" id="tabBtnHistory" class="rounded-lg bg-slate-900 px-3 py-2 text-xs font-semibold text-slate-400 border border-slate-800">
+          Søga
+        </button>
+        <button onclick="switchTab('settings')" id="tabBtnSettings" class="rounded-lg bg-slate-900 px-3 py-2 text-xs font-semibold text-slate-400 border border-slate-800">
+          Stillingar
+        </button>
+        <button onclick="lockApp()" title="Læs skipan" class="rounded-lg border border-slate-800 bg-slate-900 p-2 text-slate-400 hover:text-white">
+          <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- TAB 1: CALLOUT & LIVE STATUS -->
+    <div id="tabCallout" class="grid grid-cols-1 gap-6 lg:grid-cols-12">
+      <!-- Left Column: Compose Callout -->
+      <div class="space-y-5 lg:col-span-7">
+        <!-- Language Selection -->
+        <div class="card p-5">
+          <label class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-3">1. Vel mál til upplestur</label>
+          <div class="grid grid-cols-3 gap-2">
+            <button type="button" onclick="setLanguage('fo')" id="langFo" class="pill-active rounded-xl border py-2.5 text-sm font-semibold">
+              🇫🇴 Føroyskt
+            </button>
+            <button type="button" onclick="setLanguage('dk')" id="langDk" class="pill-inactive rounded-xl border py-2.5 text-sm font-semibold">
+              🇩🇰 Danskt
+            </button>
+            <button type="button" onclick="setLanguage('en')" id="langEn" class="pill-inactive rounded-xl border py-2.5 text-sm font-semibold">
+              🇬🇧 Enskt
+            </button>
+          </div>
+
+          <!-- Voice Recorder for Faroese -->
+          <div id="foRecorderBox" class="mt-4 rounded-xl border border-slate-700/80 bg-slate-900/80 p-3.5">
+            <div class="flex items-center justify-between gap-2">
+              <div>
+                <p class="text-xs font-semibold text-white">Raddaboð á føroyskum (valfrítt / viðmælt)</p>
+                <p class="text-[11px] text-slate-400">Tak boðini inn við tínari egnu rødd, so tey spælast klárt í telefonini.</p>
+              </div>
+              <button type="button" id="recordBtn" onclick="toggleRecording()" class="flex items-center gap-1.5 rounded-lg bg-red-600 px-3 py-2 text-xs font-semibold text-white hover:bg-red-700">
+                <span id="recordDot" class="h-2 w-2 rounded-full bg-white"></span>
+                <span id="recordBtnText">Tak upp</span>
+              </button>
+            </div>
+            <div id="audioPreviewWrap" class="mt-3 hidden items-center justify-between gap-2 border-t border-slate-800 pt-2.5">
+              <audio id="audioPlayback" controls class="h-8 w-full"></audio>
+              <button type="button" onclick="clearAudio()" class="rounded-lg border border-slate-700 px-2.5 py-1.5 text-xs text-slate-300 hover:bg-slate-800">Strika</button>
+            </div>
+          </div>
+
+          <!-- Message Text -->
+          <div class="mt-4">
+            <div class="flex items-center justify-between mb-1.5">
+              <label class="text-xs font-semibold text-slate-300">Boðtekstur / Loggboð</label>
+              <div class="flex gap-1.5">
+                <button type="button" onclick="insertTemplate('leiting')" class="rounded bg-slate-800 px-2 py-0.5 text-[11px] text-slate-300 hover:bg-slate-700">Leiting</button>
+                <button type="button" onclick="insertTemplate('sjukra')" class="rounded bg-slate-800 px-2 py-0.5 text-[11px] text-slate-300 hover:bg-slate-700">Sjúkralið</button>
+                <button type="button" onclick="insertTemplate('venjing')" class="rounded bg-slate-800 px-2 py-0.5 text-[11px] text-slate-300 hover:bg-slate-700">Venjing</button>
+              </div>
+            </div>
+            <textarea id="messageInput" rows="3" oninput="updateSendState()"
+              placeholder="Skriva boðini her... (t.d. Útkall til Vága Bjargingarfelag. Leiting í Vágum. Møt í høllini skjótast gjørligt.)"
+              class="w-full rounded-xl border border-slate-700 bg-slate-900 p-3 text-sm text-white placeholder-slate-500 focus:border-red-500 focus:outline-none"></textarea>
+
+            <div class="mt-2 flex items-center justify-between text-[11px] text-slate-400">
+              <span id="digitPromptPreview">Svarmøguleikar: 1 = Møti · 2 = Seinkaður · 3 = Møti ikki</span>
+              <button type="button" onclick="previewTTS()" class="text-sky-400 hover:underline">🔊 Lurta eftir upplestri</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Recipient Selection -->
+        <div class="card p-5">
+          <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+            <label class="text-xs font-semibold uppercase tracking-wider text-slate-400">2. Vel manning at ringja til</label>
+            <div class="flex gap-1.5 text-xs">
+              <button type="button" onclick="selectGroup('all')" class="rounded-lg bg-slate-800 px-2.5 py-1 text-slate-200 hover:bg-slate-700">Øll</button>
+              <button type="button" onclick="selectGroup('Fjøll & Leiting')" class="rounded-lg bg-slate-800 px-2.5 py-1 text-slate-200 hover:bg-slate-700">Fjøll</button>
+              <button type="button" onclick="selectGroup('Sjúkralið')" class="rounded-lg bg-slate-800 px-2.5 py-1 text-slate-200 hover:bg-slate-700">Sjúkralið</button>
+              <button type="button" onclick="selectGroup('Sjógvur')" class="rounded-lg bg-slate-800 px-2.5 py-1 text-slate-200 hover:bg-slate-700">Sjógvur</button>
+              <button type="button" onclick="selectGroup('none')" class="rounded-lg border border-slate-700 px-2.5 py-1 text-slate-400 hover:text-white">Eingin</button>
+            </div>
+          </div>
+
+          <div id="recipientChecklist" class="max-h-64 space-y-1.5 overflow-y-auto pr-1">
+            <!-- Populated by JS -->
+          </div>
+
+          <div class="mt-4 flex items-center justify-between border-t border-slate-800 pt-4">
+            <span class="text-xs text-slate-300">Vald nummar: <strong id="selectedCount" class="text-white">0</strong></span>
+            <button type="button" id="sendCalloutBtn" onclick="openConfirmModal()" disabled
+              class="btn-primary rounded-xl px-5 py-3 text-sm font-bold shadow-lg">
+              Send útkall nú
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Right Column: Live Response Dashboard -->
+      <div class="lg:col-span-5">
+        <div class="card p-5">
+          <div class="flex items-center justify-between mb-3">
+            <div>
+              <h2 class="text-sm font-bold text-white">Svar &amp; Støða (1 / 2 / 3)</h2>
+              <p id="activeCalloutMeta" class="text-[11px] text-slate-400">Einki virkið útkall enn</p>
+            </div>
+            <button type="button" onclick="copyReport()" class="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-300 hover:bg-slate-800">
+              Avrita logg
+            </button>
+          </div>
+
+          <!-- Counters -->
+          <div class="grid grid-cols-4 gap-2 mb-4 text-center">
+            <div class="rounded-xl bg-emerald-950/60 border border-emerald-800/50 p-2">
+              <div id="count1" class="text-lg font-extrabold text-emerald-400">0</div>
+              <div class="text-[10px] font-medium text-emerald-300">1 · Møti</div>
+            </div>
+            <div class="rounded-xl bg-amber-950/60 border border-amber-800/50 p-2">
+              <div id="count2" class="text-lg font-extrabold text-amber-400">0</div>
+              <div class="text-[10px] font-medium text-amber-300">2 · Seinkað</div>
+            </div>
+            <div class="rounded-xl bg-rose-950/60 border border-rose-800/50 p-2">
+              <div id="count3" class="text-lg font-extrabold text-rose-400">0</div>
+              <div class="text-[10px] font-medium text-rose-300">3 · Møti ikki</div>
+            </div>
+            <div class="rounded-xl bg-slate-900 border border-slate-800 p-2">
+              <div id="countPending" class="text-lg font-extrabold text-slate-300">0</div>
+              <div class="text-[10px] font-medium text-slate-400">Bíðar</div>
+            </div>
+          </div>
+
+          <div id="liveResponsesList" class="space-y-2 max-h-[420px] overflow-y-auto pr-1">
+            <p class="py-8 text-center text-xs text-slate-500">Tá ið tú sendir eitt útkall, vísast svarini hjá manningini her.</p>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- TAB 2: MEMBERS MANAGEMENT -->
+    <div id="tabMembers" class="hidden space-y-6">
+      <div class="grid grid-cols-1 gap-6 lg:grid-cols-12">
+        <!-- Add Member Form -->
+        <div class="card p-5 lg:col-span-5 space-y-4">
+          <h2 class="text-base font-bold text-white">Legg lim afturat</h2>
+          <div>
+            <label class="block text-xs text-slate-400 mb-1">Navn</label>
+            <input id="newMemberName" type="text" placeholder="t.d. Jógvan Joensen"
+              class="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2.5 text-sm text-white focus:border-red-500 focus:outline-none" />
+          </div>
+          <div>
+            <label class="block text-xs text-slate-400 mb-1">Telefonnummar (við +298)</label>
+            <input id="newMemberPhone" type="tel" placeholder="+298123456"
+              class="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2.5 text-sm text-white focus:border-red-500 focus:outline-none" />
+          </div>
+          <div>
+            <label class="block text-xs text-slate-400 mb-1">Bólkur</label>
+            <select id="newMemberGroup" class="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2.5 text-sm text-white focus:border-red-500 focus:outline-none">
+              <option value="Fjøll & Leiting">Fjøll &amp; Leiting</option>
+              <option value="Sjúkralið">Sjúkralið</option>
+              <option value="Sjógvur">Sjógvur</option>
+              <option value="Nevnd / Leiðsla">Nevnd / Leiðsla</option>
+            </select>
+          </div>
+          <button type="button" onclick="addSingleMember()" class="btn-primary w-full rounded-xl py-2.5 text-sm font-semibold">
+            + Goym lim á listan
+          </button>
+
+          <hr class="border-slate-800" />
+
+          <div>
+            <h3 class="text-xs font-bold uppercase tracking-wider text-slate-400 mb-1">Innflyt fleiri í senn</h3>
+            <p class="text-[11px] text-slate-400 mb-2">Skriva eina reglu fyri hvønn persón: <code class="text-slate-300">Navn, +298xxxxxx, Bólkur</code></p>
+            <textarea id="bulkImportInput" rows="4" placeholder="Hans Jákup, +298210000, Fjøll & Leiting&#10;Anna Maria, +298220000, Sjúkralið"
+              class="w-full rounded-xl border border-slate-700 bg-slate-900 p-2.5 text-xs text-white placeholder-slate-500 focus:border-red-500 focus:outline-none"></textarea>
+            <button type="button" onclick="bulkImportMembers()" class="mt-2 w-full rounded-xl border border-slate-700 bg-slate-800 py-2 text-xs font-semibold text-white hover:bg-slate-700">
+              Innflyt lista
+            </button>
+          </div>
+        </div>
+
+        <!-- Saved Members List -->
+        <div class="card p-5 lg:col-span-7">
+          <div class="flex items-center justify-between mb-3">
+            <h2 class="text-base font-bold text-white">Fast goymd manningarskrá</h2>
+            <span class="text-xs text-slate-400">Liggur fast í goymslu</span>
+          </div>
+          <div id="membersTableList" class="space-y-2 max-h-[540px] overflow-y-auto pr-1">
+            <!-- Populated by JS -->
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- TAB 3: HISTORY -->
+    <div id="tabHistory" class="hidden">
+      <div class="card p-5">
+        <div class="flex items-center justify-between mb-4">
+          <h2 class="text-base font-bold text-white">Undanfarin útkøll (Søga)</h2>
+          <button type="button" onclick="clearHistory()" class="text-xs text-slate-400 hover:text-rose-400">Strika søgu</button>
+        </div>
+        <div id="historyList" class="space-y-3">
+          <p class="py-6 text-center text-xs text-slate-500">Ongi útkøll skrásett enn.</p>
+        </div>
+      </div>
+    </div>
+
+    <!-- TAB 4: SETTINGS & BACKEND CONNECTION -->
+    <div id="tabSettings" class="hidden space-y-6">
+      <div class="grid grid-cols-1 gap-6 md:grid-cols-2">
+        <!-- Security & Backup -->
+        <div class="card p-5 space-y-4">
+          <h2 class="text-base font-bold text-white">PIN-kota &amp; Trygdaravrit</h2>
+          <div>
+            <label class="block text-xs text-slate-400 mb-1">Nýggj PIN-kota til at lata skipanina upp</label>
+            <div class="flex gap-2">
+              <input id="newPinInput" type="text" inputmode="numeric" maxlength="8" placeholder="t.d. 1120"
+                class="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white focus:border-red-500 focus:outline-none" />
+              <button type="button" onclick="saveNewPin()" class="rounded-xl bg-slate-800 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-700">Goym PIN</button>
+            </div>
+          </div>
+
+          <hr class="border-slate-800" />
+
+          <div>
+            <p class="text-xs font-semibold text-white mb-1">Flyt manningarskrá millum eindir</p>
+            <p class="text-[11px] text-slate-400 mb-3">Tak eitt trygdaravrit niður (JSON), ella les tað inn á eina aðra telefon/teldu.</p>
+            <div class="flex flex-wrap gap-2">
+              <button type="button" onclick="exportBackup()" class="rounded-xl bg-slate-800 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-700">
+                Tak trygdaravrit niður
+              </button>
+              <label class="cursor-pointer rounded-xl border border-slate-700 bg-slate-900 px-3.5 py-2 text-xs font-semibold text-slate-300 hover:bg-slate-800">
+                Les trygdaravrit inn
+                <input type="file" accept=".json" onchange="importBackup(event)" class="hidden" />
+              </label>
+            </div>
+          </div>
+        </div>
+
+        <!-- Real Phone API / Twilio Backend URL -->
+        <div class="card p-5 space-y-4">
+          <h2 class="text-base font-bold text-white">Samband við veruligt telefonnet (Twilio)</h2>
+          <p class="text-xs text-slate-400 leading-relaxed">
+            Uttan bakenda koyrir síðan í royndarhami (simulering). Tá ið tit hava sett Node.js / Firebase bakendan upp við Twilio, legg URL-adressuna inn her:
+          </p>
+          <div>
+            <label class="block text-xs text-slate-400 mb-1">Bakenda URL (t.d. https://utkall.vbf.fo)</label>
+            <input id="backendUrlInput" type="url" placeholder="https://..."
+              class="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white focus:border-red-500 focus:outline-none" />
+          </div>
+          <button type="button" onclick="saveBackendUrl()" class="btn-primary rounded-xl px-4 py-2 text-xs font-semibold">
+            Goym ambætara-adressu
+          </button>
+          <p id="backendStatusText" class="text-[11px] text-amber-400">Støða: Royndarhamur (eingin ambætari knýttur at enn)</p>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- CONFIRMATION MODAL -->
+  <div id="confirmModal" class="fixed inset-0 z-50 hidden items-center justify-center bg-slate-950/80 p-4">
+    <div class="card w-full max-w-md p-6 shadow-2xl">
+      <h3 class="text-lg font-bold text-white">Vátta útkall</h3>
+      <p id="confirmModalDesc" class="mt-2 text-sm text-slate-300">Ert tú vísur í, at tú vilt senda útkall?</p>
+      <div class="mt-5 flex justify-end gap-2">
+        <button type="button" onclick="closeConfirmModal()" class="rounded-xl border border-slate-700 px-4 py-2.5 text-xs font-semibold text-slate-300 hover:bg-slate-800">
+          Avblás
+        </button>
+        <button type="button" onclick="executeCallout()" class="btn-primary rounded-xl px-5 py-2.5 text-xs font-bold">
+          Ja, send útkall
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // STORAGE KEYS
+    const STORAGE_KEYS = {
+      PIN: 'vbf_pin_v1',
+      UNLOCKED: 'vbf_unlocked_v1',
+      MEMBERS: 'vbf_members_v1',
+      HISTORY: 'vbf_history_v1',
+      BACKEND: 'vbf_backend_url_v1'
     };
 
-    try {
-      await client.calls.create({
-        url: `${BASE_URL}/twilio/voice?calloutId=${calloutId}&lang=${language}&audioUrl=${encodeURIComponent(audioUrl || "")}`,
-        statusCallback: `${BASE_URL}/twilio/status?calloutId=${calloutId}`,
-        statusCallbackEvent: ["completed", "no-answer", "busy", "failed"],
-        to: contact.phone,
-        from: FROM_NUMBER
-      });
-    } catch (err) {
-      activeCallout.responses[contact.phone].status = "Feilur í uppkalli";
+    // STATE
+    let currentLang = 'fo';
+    let members = JSON.parse(localStorage.getItem(STORAGE_KEYS.MEMBERS) || '[]');
+    let selectedIds = new Set(members.map(m => m.id));
+    let calloutHistory = JSON.parse(localStorage.getItem(STORAGE_KEYS.HISTORY) || '[]');
+    let activeCallout = null;
+    let pollInterval = null;
+
+    // AUDIO RECORDING STATE
+    let mediaRecorder = null;
+    let audioChunks = [];
+    let recordedAudioUrl = null;
+
+    // INIT
+    window.addEventListener('DOMContentLoaded', () => {
+      if (!localStorage.getItem(STORAGE_KEYS.PIN)) {
+        localStorage.setItem(STORAGE_KEYS.PIN, '1120');
+      }
+      if (sessionStorage.getItem(STORAGE_KEYS.UNLOCKED) === 'true') {
+        showMainApp();
+      }
+      const savedBackend = localStorage.getItem(STORAGE_KEYS.BACKEND) || '';
+      document.getElementById('backendUrlInput').value = savedBackend;
+      updateBackendStatus();
+      renderMembers();
+      renderHistory();
+    });
+
+    // PIN LOCK / UNLOCK
+    function unlockApp() {
+      const entered = document.getElementById('pinInput').value.trim();
+      const correct = localStorage.getItem(STORAGE_KEYS.PIN) || '1120';
+      if (entered === correct) {
+        sessionStorage.setItem(STORAGE_KEYS.UNLOCKED, 'true');
+        document.getElementById('pinError').classList.add('hidden');
+        showMainApp();
+      } else {
+        document.getElementById('pinError').classList.remove('hidden');
+      }
     }
-  }
 
-  res.json({ ok: true, calloutId });
-});
+    function lockApp() {
+      sessionStorage.removeItem(STORAGE_KEYS.UNLOCKED);
+      document.getElementById('pinInput').value = '';
+      document.getElementById('mainApp').classList.add('hidden');
+      document.getElementById('lockScreen').classList.remove('hidden');
+    }
 
-// 2. Hvat hendir, tá ið telefonin verður tikin
-app.post("/twilio/voice", (req, res) => {
-  const { lang, audioUrl } = req.query;
-  const twiml = new twilio.twiml.VoiceResponse();
+    function showMainApp() {
+      document.getElementById('lockScreen').classList.add('hidden');
+      document.getElementById('mainApp').classList.remove('hidden');
+    }
 
-  const gather = twiml.gather({
-    numDigits: 1,
-    action: `${BASE_URL}/twilio/gather?lang=${lang}`,
-    method: "POST",
-    timeout: 10
-  });
+    function saveNewPin() {
+      const val = document.getElementById('newPinInput').value.trim();
+      if (val.length < 4) {
+        alert('PIN-kotan skal vera minst 4 tøl.');
+        return;
+      }
+      localStorage.setItem(STORAGE_KEYS.PIN, val);
+      document.getElementById('newPinInput').value = '';
+      alert('Nýggj PIN-kota er goymd.');
+    }
 
-  if (lang === "fo" && audioUrl) {
-    gather.play(audioUrl);
-  } else if (lang === "dk") {
-    gather.say({ language: "da-DK", voice: "Polly.Naja" }, activeCallout.message);
-    gather.say({ language: "da-DK", voice: "Polly.Naja" }, "Tryk 1 hvis du møder. Tryk 2 hvis du er forsinket. Tryk 3 hvis du ikke kan møde.");
-  } else {
-    gather.say({ language: "en-GB", voice: "Polly.Amy" }, activeCallout.message);
-    gather.say({ language: "en-GB", voice: "Polly.Amy" }, "Press 1 to respond. Press 2 if delayed. Press 3 if unavailable.");
-  }
+    // TABS
+    function switchTab(tab) {
+      ['Callout', 'Members', 'History', 'Settings'].forEach(name => {
+        const lower = name.toLowerCase();
+        document.getElementById('tab' + name).classList.toggle('hidden', lower !== tab);
+        const btn = document.getElementById('tabBtn' + name);
+        if (lower === tab) {
+          btn.className = 'rounded-lg bg-slate-800 px-3 py-2 text-xs font-semibold text-white border border-slate-700';
+        } else {
+          btn.className = 'rounded-lg bg-slate-900 px-3 py-2 text-xs font-semibold text-slate-400 border border-slate-800';
+        }
+      });
+    }
 
-  // Um einki verður trýst, endurtak eina ferð
-  twiml.redirect(`${BASE_URL}/twilio/voice?lang=${lang}&audioUrl=${encodeURIComponent(audioUrl || "")}`);
+    // LANGUAGE & TEMPLATES
+    function setLanguage(lang) {
+      currentLang = lang;
+      ['fo', 'dk', 'en'].forEach(l => {
+        const el = document.getElementById('lang' + l.charAt(0).toUpperCase() + l.slice(1));
+        el.className = (l === lang)
+          ? 'pill-active rounded-xl border py-2.5 text-sm font-semibold'
+          : 'pill-inactive rounded-xl border py-2.5 text-sm font-semibold';
+      });
 
-  res.type("text/xml");
-  res.send(twiml.toString());
-});
+      document.getElementById('foRecorderBox').classList.toggle('hidden', lang !== 'fo');
 
-// 3. Móttak trýst á 1, 2 ella 3
-app.post("/twilio/gather", (req, res) => {
-  const digit = req.body.Digits;
-  const toNumber = req.body.To;
-  const lang = req.query.lang;
-  const twiml = new twilio.twiml.VoiceResponse();
+      const preview = document.getElementById('digitPromptPreview');
+      if (lang === 'fo') {
+        preview.textContent = 'Svarmøguleikar: 1 = Møti · 2 = Seinkaður · 3 = Møti ikki';
+      } else if (lang === 'dk') {
+        preview.textContent = 'Valgmuligheder: Tryk 1 hvis du møder · 2 hvis forsinket · 3 hvis du ikke kan';
+      } else {
+        preview.textContent = 'Options: Press 1 to respond · 2 if delayed · 3 if unavailable';
+      }
+      updateSendState();
+    }
 
-  let statusText = "Ókent svar";
-  if (digit === "1") statusText = "1 - Møti";
-  if (digit === "2") statusText = "2 - Seinkaður";
-  if (digit === "3") statusText = "3 - Fái ikki møtt";
+    function insertTemplate(type) {
+      const templates = {
+        fo: {
+          leiting: 'Útkall til Vága Bjargingarfelag. Leiting í Vágum. Møt í høllini skjótast gjørligt. Trýst 1 um tú møtir, 2 um tú ert seinkaður, 3 um tú ikki fært møtt.',
+          sjukra: 'Bráðfeingis útkall til Sjúkraliðið hjá Vága Bjargingarfelag. Møt beinanvegin. Trýst 1 um tú møtir, 2 um tú ert seinkaður, 3 um tú ikki fært møtt.',
+          venjing: 'Hetta er ein venjing hjá Vága Bjargingarfelag. Trýst 1 fyri at vátta, at tú hevur hoyrt boðini.'
+        },
+        dk: {
+          leiting: 'Udkald til Vága Bjargingarfelag. Eftersøgning på Vágar. Mød på stationen hurtigst muligt.',
+          sjukra: 'Akut udkald til førstehjælpsholdet i Vága Bjargingarfelag. Mød straks.',
+          venjing: 'Dette er en øvelse for Vága Bjargingarfelag. Bekræft venligst modtagelse.'
+        },
+        en: {
+          leiting: 'Emergency callout for Vága Bjargingarfelag. Search operation in Vágar. Report to base immediately.',
+          sjukra: 'Urgent medical response callout for Vága Bjargingarfelag. Respond immediately.',
+          venjing: 'This is a drill for Vága Bjargingarfelag. Please confirm receipt.'
+        }
+      };
+      document.getElementById('messageInput').value = templates[currentLang][type];
+      updateSendState();
+    }
 
-  if (activeCallout.responses[toNumber]) {
-    activeCallout.responses[toNumber].status = statusText;
-  }
+    function previewTTS() {
+      if (currentLang === 'fo' && recordedAudioUrl) {
+        const audio = new Audio(recordedAudioUrl);
+        audio.play();
+        return;
+      }
+      const text = document.getElementById('messageInput').value.trim();
+      if (!text) {
+        alert('Skriva ein tekst fyrst, ella tak ljóð upp.');
+        return;
+      }
+      if ('speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+        const utter = new SpeechSynthesisUtterance(text);
+        utter.lang = currentLang === 'dk' ? 'da-DK' : (currentLang === 'en' ? 'en-GB' : 'da-DK');
+        window.speechSynthesis.speak(utter);
+      } else {
+        alert('Kagin stuðlar ikki upplestri her.');
+      }
+    }
 
-  if (lang === "dk") {
-    twiml.say({ language: "da-DK", voice: "Polly.Naja" }, "Tak. Dit svar er registreret.");
-  } else if (lang === "en") {
-    twiml.say({ language: "en-GB", voice: "Polly.Amy" }, "Thank you. Your response has been recorded.");
-  } else {
-    // Á føroyskum ber til at spæla eina stutta fasta váttanarfílu
-    twiml.say({ language: "da-DK", voice: "Polly.Naja" }, "Takk. Títt svar er skrásett.");
-  }
+    // VOICE RECORDING
+    async function toggleRecording() {
+      if (mediaRecorder && mediaRecorder.state === 'recording') {
+        mediaRecorder.stop();
+        document.getElementById('recordBtnText').textContent = 'Tak upp';
+        document.getElementById('recordDot').classList.remove('animate-ping');
+        return;
+      }
 
-  twiml.hangup();
-  res.type("text/xml");
-  res.send(twiml.toString());
-});
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        audioChunks = [];
+        mediaRecorder = new MediaRecorder(stream);
+        mediaRecorder.ondataavailable = e => {
+          if (e.data.size > 0) audioChunks.push(e.data);
+        };
+        mediaRecorder.onstop = () => {
+          const blob = new Blob(audioChunks, { type: 'audio/webm' });
+          recordedAudioUrl = URL.createObjectURL(blob);
+          const player = document.getElementById('audioPlayback');
+          player.src = recordedAudioUrl;
+          document.getElementById('audioPreviewWrap').classList.remove('hidden');
+          document.getElementById('audioPreviewWrap').classList.add('flex');
+          stream.getTracks().forEach(t => t.stop());
+          updateSendState();
+        };
+        mediaRecorder.start();
+        document.getElementById('recordBtnText').textContent = 'Steðga';
+        document.getElementById('recordDot').classList.add('animate-ping');
+      } catch (err) {
+        alert('Fekk ikki atgongd til mikrofonina. Kanna loyvi í kaganum.');
+      }
+    }
 
-// 4. Støðudagføring um eingin svarar
-app.post("/twilio/status", (req, res) => {
-  const { To, CallStatus } = req.body;
-  const entry = activeCallout.responses[To];
+    function clearAudio() {
+      recordedAudioUrl = null;
+      document.getElementById('audioPlayback').src = '';
+      document.getElementById('audioPreviewWrap').classList.add('hidden');
+      document.getElementById('audioPreviewWrap').classList.remove('flex');
+      updateSendState();
+    }
 
-  if (entry && entry.status === "Ringir...") {
-    if (CallStatus === "no-answer") entry.status = "Einki svar";
-    if (CallStatus === "busy") entry.status = "Upptikið";
-    if (CallStatus === "failed") entry.status = "Miseydnaðist";
-    if (CallStatus === "completed") entry.status = "Lagt á uttan svar";
-  }
-  res.sendStatus(200);
-});
+    // MEMBERS CRUD
+    function saveMembers() {
+      localStorage.setItem(STORAGE_KEYS.MEMBERS, JSON.stringify(members));
+      renderMembers();
+    }
 
-// 5. Heinta støðu til veitsíðuna
-app.get("/api/status", (req, res) => {
-  res.json(activeCallout);
-});
+    function addSingleMember() {
+      const name = document.getElementById('newMemberName').value.trim();
+      let phone = document.getElementById('newMemberPhone').value.trim().replace(/\s+/g, '');
+      const group = document.getElementById('newMemberGroup').value;
 
-app.listen(3000, () => console.log("Útkalluskipan koyrir á port 3000"));
+      if (!name || !phone) {
+        alert('Skriva bæði navn og telefonnummar.');
+        return;
+      }
+      if (!phone.startsWith('+')) {
+        phone = '+298' + phone;
+      }
+
+      const id = 'm_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
+      members.push({ id, name, phone, group });
+      selectedIds.add(id);
+
+      document.getElementById('newMemberName').value = '';
+      document.getElementById('newMemberPhone').value = '';
+      saveMembers();
+    }
+
+    function bulkImportMembers() {
+      const raw = document.getElementById('bulkImportInput').value.trim();
+      if (!raw) return;
+
+      const lines = raw.split('
+');
+      let added = 0;
+      lines.forEach(line => {
+        const parts = line.split(',').map(p => p.trim());
+        if (parts.length >= 2 && parts[0] && parts[1]) {
+          let phone = parts[1].replace(/\s+/g, '');
+          if (!phone.startsWith('+')) phone = '+298' + phone;
+          const group = parts[2] || 'Fjøll & Leiting';
+          const id = 'm_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
+          members.push({ id, name: parts[0], phone, group });
+          selectedIds.add(id);
+          added++;
+        }
+      });
+
+      document.getElementById('bulkImportInput').value = '';
+      saveMembers();
+      alert(`${added} limir lagdir inn á listan.`);
+    }
+
+    function deleteMember(id) {
+      const m = members.find(x => x.id === id);
+      if (!m) return;
+      if (!confirm(`Ert tú vísur í, at tú vilt strika ${m.name} (${m.phone}) av listanum?`)) return;
+      members = members.filter(x => x.id !== id);
+      selectedIds.delete(id);
+      saveMembers();
+    }
+
+    function toggleSelectMember(id) {
+      if (selectedIds.has(id)) {
+        selectedIds.delete(id);
+      } else {
+        selectedIds.add(id);
+      }
+      updateSendState();
+    }
+
+    function selectGroup(group) {
+      if (group === 'all') {
+        selectedIds = new Set(members.map(m => m.id));
+      } else if (group === 'none') {
+        selectedIds.clear();
+      } else {
+        selectedIds = new Set(members.filter(m => m.group === group).map(m => m.id));
+      }
+      renderMembers();
+    }
+
+    function renderMembers() {
+      document.getElementById('memberCountBadge').textContent = members.length;
+
+      // Checklist in Callout tab
+      const checklist = document.getElementById('recipientChecklist');
+      if (members.length === 0) {
+        checklist.innerHTML = `
+          <div class="rounded-xl border border-dashed border-slate-700 p-4 text-center">
+            <p class="text-xs text-slate-400">Manningarskráin er tóm.</p>
+            <button type="button" onclick="switchTab('members')" class="mt-2 text-xs font-semibold text-red-400 hover:underline">
+              + Far til Manning og legg limir inn
+            </button>
+          </div>`;
+      } else {
+        checklist.innerHTML = members.map(m => {
+          const checked = selectedIds.has(m.id) ? 'checked' : '';
+          return `
+            <label class="flex cursor-pointer items-center justify-between rounded-xl border border-slate-800 bg-slate-900/70 px-3 py-2 hover:border-slate-700">
+              <div class="flex items-center gap-2.5">
+                <input type="checkbox" ${checked} onchange="toggleSelectMember('${m.id}')" class="h-4 w-4 rounded border-slate-600 text-red-600 focus:ring-0" />
+                <div>
+                  <div class="text-xs font-semibold text-white">${m.name}</div>
+                  <div class="text-[11px] text-slate-400">${m.phone}</div>
+                </div>
+              </div>
+              <span class="rounded-md bg-slate-800 px-2 py-0.5 text-[10px] text-slate-300">${m.group}</span>
+            </label>`;
+        }).join('');
+      }
+
+      // Management list in Members tab
+      const tableList = document.getElementById('membersTableList');
+      if (members.length === 0) {
+        tableList.innerHTML = `<p class="py-8 text-center text-xs text-slate-500">Eingin limur skrásettur enn. Brúka teigin til vinstru at leggja limir inn.</p>`;
+      } else {
+        tableList.innerHTML = members.map(m => `
+          <div class="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-900/70 px-3.5 py-2.5">
+            <div>
+              <div class="text-sm font-semibold text-white">${m.name}</div>
+              <div class="text-xs text-slate-400">${m.phone} · <span class="text-slate-300">${m.group}</span></div>
+            </div>
+            <button type="button" onclick="deleteMember('${m.id}')" class="rounded-lg border border-slate-700 px-2.5 py-1 text-xs text-rose-400 hover:bg-rose-950/50">
+              Strika
+            </button>
+          </div>
+        `).join('');
+      }
+
+      updateSendState();
+    }
+
+    function updateSendState() {
+      const count = [...selectedIds].filter(id => members.some(m => m.id === id)).length;
+      document.getElementById('selectedCount').textContent = count;
+
+      const hasMsg = document.getElementById('messageInput').value.trim().length > 0 || Boolean(recordedAudioUrl);
+      document.getElementById('sendCalloutBtn').disabled = !(count > 0 && hasMsg);
+    }
+
+    // CALLOUT EXECUTION
+    function openConfirmModal() {
+      const count = [...selectedIds].filter(id => members.some(m => m.id === id)).length;
+      document.getElementById('confirmModalDesc').textContent =
+        `Tú ert um at senda útkall (${currentLang.toUpperCase()}) til ${count} valdar limir. Halda fram?`;
+      document.getElementById('confirmModal').classList.remove('hidden');
+      document.getElementById('confirmModal').classList.add('flex');
+    }
+
+    function closeConfirmModal() {
+      document.getElementById('confirmModal').classList.add('hidden');
+      document.getElementById('confirmModal').classList.remove('flex');
+    }
+
+    async function executeCallout() {
+      closeConfirmModal();
+      const recipients = members.filter(m => selectedIds.has(m.id));
+      const msg = document.getElementById('messageInput').value.trim() || '(Raddaboð á føroyskum)';
+      const now = new Date().toLocaleString('fo-FO');
+
+      activeCallout = {
+        id: Date.now().toString(),
+        timestamp: now,
+        language: currentLang.toUpperCase(),
+        message: msg,
+        responses: recipients.map(r => ({
+          id: r.id,
+          name: r.name,
+          phone: r.phone,
+          group: r.group,
+          code: 'pending' // '1', '2', '3', 'pending'
+        }))
+      };
+
+      const backendUrl = (localStorage.getItem(STORAGE_KEYS.BACKEND) || '').trim();
+
+      if (backendUrl) {
+        try {
+          await fetch(`${backendUrl.replace(/\/$/, '')}/api/callout`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              message: msg,
+              language: currentLang,
+              contacts: recipients
+            })
+          });
+          startBackendPolling(backendUrl);
+        } catch (err) {
+          alert('Feilur í sambandi við ambætaran: ' + err.message);
+        }
+      } else {
+        // Simulation mode if no backend is connected yet
+        simulateResponses();
+      }
+
+      saveToHistory(activeCallout);
+      renderLiveStatus();
+    }
+
+    function simulateResponses() {
+      if (!activeCallout) return;
+      activeCallout.responses.forEach((r, idx) => {
+        setTimeout(() => {
+          if (!activeCallout) return;
+          const choices = ['1', '1', '2', '3'];
+          r.code = choices[Math.floor(Math.random() * choices.length)];
+          updateHistoryEntry(activeCallout);
+          renderLiveStatus();
+        }, 1500 + idx * 1200);
+      });
+    }
+
+    function startBackendPolling(backendUrl) {
+      if (pollInterval) clearInterval(pollInterval);
+      pollInterval = setInterval(async () => {
+        try {
+          const res = await fetch(`${backendUrl.replace(/\/$/, '')}/api/status`);
+          const data = await res.json();
+          if (data && data.responses && activeCallout) {
+            activeCallout.responses.forEach(r => {
+              const remote = data.responses[r.phone];
+              if (remote) {
+                if (remote.status.startsWith('1')) r.code = '1';
+                else if (remote.status.startsWith('2')) r.code = '2';
+                else if (remote.status.startsWith('3')) r.code = '3';
+              }
+            });
+            updateHistoryEntry(activeCallout);
+            renderLiveStatus();
+          }
+        } catch (e) { /* silent retry */ }
+      }, 3000);
+    }
+
+    function setManualResponse(memberId, code) {
+      if (!activeCallout) return;
+      const entry = activeCallout.responses.find(r => r.id === memberId);
+      if (entry) {
+        entry.code = code;
+        updateHistoryEntry(activeCallout);
+        renderLiveStatus();
+      }
+    }
+
+    function renderLiveStatus() {
+      if (!activeCallout) return;
+      document.getElementById('activeCalloutMeta').textContent =
+        `Sendt ${activeCallout.timestamp} · Mál: ${activeCallout.language}`;
+
+      let c1 = 0, c2 = 0, c3 = 0, cp = 0;
+      activeCallout.responses.forEach(r => {
+        if (r.code === '1') c1++;
+        else if (r.code === '2') c2++;
+        else if (r.code === '3') c3++;
+        else cp++;
+      });
+
+      document.getElementById('count1').textContent = c1;
+      document.getElementById('count2').textContent = c2;
+      document.getElementById('count3').textContent = c3;
+      document.getElementById('countPending').textContent = cp;
+
+      const list = document.getElementById('liveResponsesList');
+      list.innerHTML = activeCallout.responses.map(r => {
+        let badge = `<span class="rounded-md bg-slate-800 px-2 py-0.5 text-[11px] text-slate-300">Ringir / Bíðar...</span>`;
+        if (r.code === '1') badge = `<span class="rounded-md bg-emerald-600/20 border border-emerald-500/40 px-2 py-0.5 text-[11px] font-bold text-emerald-400">1 · Møti</span>`;
+        if (r.code === '2') badge = `<span class="rounded-md bg-amber-600/20 border border-amber-500/40 px-2 py-0.5 text-[11px] font-bold text-amber-400">2 · Seinkaður</span>`;
+        if (r.code === '3') badge = `<span class="rounded-md bg-rose-600/20 border border-rose-500/40 px-2 py-0.5 text-[11px] font-bold text-rose-400">3 · Møti ikki</span>`;
+
+        return `
+          <div class="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-900/80 px-3 py-2.5">
+            <div>
+              <div class="text-xs font-semibold text-white">${r.name}</div>
+              <div class="text-[11px] text-slate-400">${r.phone}</div>
+            </div>
+            <div class="flex items-center gap-1.5">
+              ${badge}
+              <div class="ml-1 flex gap-1">
+                <button type="button" onclick="setManualResponse('${r.id}','1')" title="Set til 1" class="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-emerald-400 hover:bg-slate-700">1</button>
+                <button type="button" onclick="setManualResponse('${r.id}','2')" title="Set til 2" class="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-amber-400 hover:bg-slate-700">2</button>
+                <button type="button" onclick="setManualResponse('${r.id}','3')" title="Set til 3" class="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-rose-400 hover:bg-slate-700">3</button>
+              </div>
+            </div>
+          </div>`;
+      }).join('');
+    }
+
+    function copyReport() {
+      if (!activeCallout) {
+        alert('Einki virkið útkall at avrita.');
+        return;
+      }
+      const lines = [
+        `VÁGA BJARGINGARFELAG – ÚTKALLSLOGG (${activeCallout.timestamp})`,
+        `Boð: ${activeCallout.message}`,
+        `--- SVAR ---`,
+        ...activeCallout.responses.map(r => {
+          const st = r.code === '1' ? '1 - Møti' : (r.code === '2' ? '2 - Seinkaður' : (r.code === '3' ? '3 - Møti ikki' : 'Einki svar'));
+          return `${r.name} (${r.phone}): ${st}`;
+        })
+      ];
+      navigator.clipboard.writeText(lines.join('
+'));
+      alert('Útkallsloggurin er avritaður!');
+    }
+
+    // HISTORY
+    function saveToHistory(callout) {
+      calloutHistory.unshift(JSON.parse(JSON.stringify(callout)));
+      localStorage.setItem(STORAGE_KEYS.HISTORY, JSON.stringify(calloutHistory));
+      renderHistory();
+    }
+
+    function updateHistoryEntry(callout) {
+      const idx = calloutHistory.findIndex(c => c.id === callout.id);
+      if (idx !== -1) {
+        calloutHistory[idx] = JSON.parse(JSON.stringify(callout));
+        localStorage.setItem(STORAGE_KEYS.HISTORY, JSON.stringify(calloutHistory));
+        renderHistory();
+      }
+    }
+
+    function renderHistory() {
+      const container = document.getElementById('historyList');
+      if (calloutHistory.length === 0) {
+        container.innerHTML = `<p class="py-6 text-center text-xs text-slate-500">Ongi útkøll skrásett enn.</p>`;
+        return;
+      }
+      container.innerHTML = calloutHistory.map(c => {
+        const m1 = c.responses.filter(r => r.code === '1').length;
+        const m2 = c.responses.filter(r => r.code === '2').length;
+        const m3 = c.responses.filter(r => r.code === '3').length;
+        return `
+          <div class="rounded-xl border border-slate-800 bg-slate-900/70 p-3.5">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <span class="text-xs font-bold text-white">${c.timestamp} · Mál: ${c.language}</span>
+              <span class="text-xs text-slate-300">Møti: <strong class="text-emerald-400">${m1}</strong> · Seinkað: <strong class="text-amber-400">${m2}</strong> · Ikki: <strong class="text-rose-400">${m3}</strong></span>
+            </div>
+            <p class="mt-1.5 text-xs text-slate-400">${c.message}</p>
+          </div>`;
+      }).join('');
+    }
+
+    function clearHistory() {
+      if (!confirm('Strika alla søgu yvir undanfarin útkøll?')) return;
+      calloutHistory = [];
+      localStorage.removeItem(STORAGE_KEYS.HISTORY);
+      renderHistory();
+    }
+
+    // SETTINGS: BACKUP & BACKEND
+    function saveBackendUrl() {
+      const url = document.getElementById('backendUrlInput').value.trim();
+      localStorage.setItem(STORAGE_KEYS.BACKEND, url);
+      updateBackendStatus();
+      alert('Ambætara-adressa goymd.');
+    }
+
+    function updateBackendStatus() {
+      const url = (localStorage.getItem(STORAGE_KEYS.BACKEND) || '').trim();
+      const el = document.getElementById('backendStatusText');
+      if (url) {
+        el.textContent = `Støða: Knýtt at ambætara (${url})`;
+        el.className = 'text-[11px] text-emerald-400';
+      } else {
+        el.textContent = 'Støða: Royndarhamur (eingin ambætari knýttur at enn)';
+        el.className = 'text-[11px] text-amber-400';
+      }
+    }
+
+    function exportBackup() {
+      const data = {
+        exportedAt: new Date().toISOString(),
+        members,
+        calloutHistory
+      };
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `vbf-utkall-trygdaravrit-${new Date().toISOString().slice(0,10)}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+    }
+
+    function importBackup(event) {
+      const file = event.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = e => {
+        try {
+          const data = JSON.parse(e.target.result);
+          if (Array.isArray(data.members)) {
+            members = data.members;
+            selectedIds = new Set(members.map(m => m.id));
+            saveMembers();
+          }
+          if (Array.isArray(data.calloutHistory)) {
+            calloutHistory = data.calloutHistory;
+            localStorage.setItem(STORAGE_KEYS.HISTORY, JSON.stringify(calloutHistory));
+            renderHistory();
+          }
+          alert('Trygdaravrit er lisið inn!');
+        } catch (err) {
+          alert('Kundi ikki lesa fíluna. Kanna at tað er rætt JSON-trygdaravrit.');
+        }
+      };
+      reader.readAsText(file);
+    }
+  </script>
+</body>
+</html>
